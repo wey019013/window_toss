@@ -1,0 +1,69 @@
+use crate::win::{wide, MoveFileExW};
+use std::{env, fs, io, path::PathBuf};
+use window_toss_native::Placement;
+
+pub struct Config {
+    path: Option<PathBuf>,
+    pub paused: bool,
+    pub hotkeys: bool,
+    pub drag_targets: bool,
+    pub gesture: bool,
+    pub auto_hide: bool,
+    pub topmost: bool,
+    pub mode: Placement,
+}
+
+impl Config {
+    pub fn load(temporary: bool) -> Self {
+        let path = if temporary { None } else {
+            env::var_os("APPDATA").map(|root| PathBuf::from(root).join("WindowTossRust").join("settings.ini"))
+        };
+        let mut config = Self {
+            path, paused: false, hotkeys: true, drag_targets: true, gesture: true,
+            auto_hide: true, topmost: true, mode: Placement::Preserve,
+        };
+        if let Some(data) = config.path.as_ref().and_then(|path| fs::read_to_string(path).ok()) {
+            for line in data.lines() {
+                let Some((key, value)) = line.split_once('=') else { continue };
+                let flag = match value { "1" => Some(true), "0" => Some(false), _ => None };
+                match (key, flag) {
+                    ("paused", Some(value)) => config.paused = value,
+                    ("hotkeys", Some(value)) => config.hotkeys = value,
+                    ("drag_targets", Some(value)) => config.drag_targets = value,
+                    ("gesture", Some(value)) => config.gesture = value,
+                    ("auto_hide", Some(value)) => config.auto_hide = value,
+                    ("topmost", Some(value)) => config.topmost = value,
+                    ("mode", _) => config.mode = match value {
+                        "center" => Placement::Center,
+                        "maximize" => Placement::Maximize,
+                        _ => Placement::Preserve,
+                    },
+                    _ => {}
+                }
+            }
+        }
+        config
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let Some(path) = &self.path else { return Ok(()) };
+        let mode = match self.mode {
+            Placement::Preserve => "preserve",
+            Placement::Center => "center",
+            Placement::Maximize => "maximize",
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let pending = path.with_extension("tmp");
+        fs::write(&pending, format!(
+            "paused={}\nhotkeys={}\ndrag_targets={}\ngesture={}\nauto_hide={}\ntopmost={}\nmode={mode}\n",
+            u8::from(self.paused), u8::from(self.hotkeys), u8::from(self.drag_targets),
+            u8::from(self.gesture), u8::from(self.auto_hide), u8::from(self.topmost),
+        ))?;
+        if unsafe { MoveFileExW(wide(pending).as_ptr(), wide(path).as_ptr(), 0x9) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}

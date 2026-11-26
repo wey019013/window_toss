@@ -1,8 +1,21 @@
-# Window Toss V1.0
+# Window Toss V1.1
 
-繁體中文 Windows 10/11 64-bit 多螢幕視窗拋接工具。三種入口共用同一個 Win32 移動核心：全域快捷鍵、浮動面板、Alt+Shift 標題列甩動。交付 Python 原始碼，不含 EXE。
+繁體中文 Windows 10／11 x64 多螢幕視窗拋接工具，提供獨立的 Python／PyQt5 版與原生 Rust／Win32 試用版。兩版皆支援全域快捷鍵、面板選屏、標題列拖曳浮窗及 Alt+Shift 甩動。
 
-## 安裝與執行
+## 原生 Rust 版
+
+已建置的 `rust/target/release/window-toss-native.exe` 可直接在 Windows 10／11 x64 執行。轉交他人時只需複製這支 EXE，圖示已內嵌。雙擊後程式會在系統匣啟動，按 **Ctrl+Alt+M** 開啟控制面板。
+
+從原始碼建置需要 Rust Windows 工具鏈。在專案根目錄執行：
+
+```powershell
+cargo build --release --locked --offline --manifest-path rust/Cargo.toml
+.\rust\target\release\window-toss-native.exe --panel
+```
+
+兩版共用單一實例鎖，切換前請從系統匣結束目前執行的版本。Rust 版的操作、設定位置和功能差異請見 [Rust 使用說明](rust/README.md)。版本紀錄見 [發行說明](docs/RELEASE_NOTES.md)。
+
+## Python 版安裝與執行
 
 正式開發目標為 **Python 3.12 64-bit**。本機已安裝的 Python 3.11.3 + PyQt5 5.15.11 也已實際通過啟動及介面整合驗證，可先直接在專案目錄執行 `python main.pyw`。若建立新環境，建議使用 Python 3.12：
 
@@ -14,7 +27,7 @@ python -m venv .venv
 
 若依賴已裝在目前 Python，直接 `python main.pyw` 即可。預設啟動至右下角系統匣，可能位於 Windows 的隱藏圖示清單。雙擊圖示或按 **Ctrl+Alt+M** 開啟控制面板。首次請先用測試視窗確認操作。
 
-## 操作
+## Python 版操作
 
 - **快捷鍵**：Ctrl+Alt+1～6 移到對應的「自訂編號」螢幕；Ctrl+Alt+方向鍵依實際排列選擇方向最接近的螢幕；Ctrl+Alt+M 開面板並保留原前景視窗。
 - **面板**：選取視窗 → 點一下要移動的應用程式 → 點面板內的目標螢幕。也可從前景應用程式按快捷鍵開面板。選擇保持原狀、置中或最大化。
@@ -25,7 +38,7 @@ python -m venv .venv
 
 螢幕編號為程式自訂，主螢幕優先，再按 Windows 裝置名稱排序。**不宣稱與 Windows 顯示設定編號相同**。熱插拔後編號可能變動，請依面板內裝置名稱確認。內部使用裝置名稱識別螢幕，不使用自訂編號保存移動目標。
 
-## 設定、日誌與登入啟動
+## Python 版設定、日誌與登入啟動
 
 資料預設位於 `%APPDATA%\WindowToss`：
 
@@ -35,7 +48,7 @@ python -m venv .venv
 - 可用 `python main.pyw --data-dir <資料夾>` 使用獨立設定測試；此選項不會隔離全域單一實例鎖與登入啟動登錄值。
 - `python main.pyw --tray` 強制本次啟動至系統匣。
 
-## 驗證指令
+## Python 版驗證指令
 
 ```powershell
 python -m unittest discover -s tests -t . -v
@@ -53,7 +66,7 @@ python tests/resource_probe.py
 
 詳見 [TEST_PLAN.md](TEST_PLAN.md) 的 T01～T27 及 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) 的 Phase 1～6 紀錄。尚未實測的案例都不算驗收通過。
 
-## 已知限制
+## Python 版已知限制
 
 - 僅支援可由一般權限操作的頂層桌面視窗。最小化視窗明確拒絕；桌面、工作列與拖曳目的地浮窗排除；本工具的控制面板與設定頁可拋接。
 - 管理員權限較高的程式、受保護視窗、獨佔全螢幕遊戲、拒絕外部移動的視窗不保證支援。不會自動提權或注入目標程序。
@@ -65,10 +78,12 @@ python tests/resource_probe.py
 
 ## 專案結構
 
-`main.pyw` 啟動；`app/core` 存放 Win32 及純運算核心；`app/ui` 為 PyQt5；`app/services` 為設定、登入啟動、日誌與單一實例；`tests` 為測試；`docs` 保存原規格與開發紀錄。
+- `main.pyw`、`app/` 和 `tests/` 是 Python 版的入口、原始碼與測試。
+- `rust/` 是獨立的原生 Rust 版，含 Win32 介面、圖示資源及 Cargo 建置設定。
+- `docs/` 保存規格、驗證紀錄與發行說明。
 
 
-## 拖曳螢幕浮窗（2026-11-06 更新）
+## Python 版拖曳螢幕浮窗（2026-11-06 更新）
 
 直接按住一般視窗的**標題列**開始拖動，不必按 Alt／Shift，起拖位置旁便會出現「螢幕1、螢幕2…」卡片。浮窗固定在旁邊，不跟著游標跑，也不搶焦點。把仍按住左鍵的滑鼠移到目標螢幕卡片，亮起後放開，即以共用移動核心拋接。拖在卡片外放開不會額外拋接；目前所在螢幕只標示位置，不作為新的目標。Esc取消浮窗。
 
