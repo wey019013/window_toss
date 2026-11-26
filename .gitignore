@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+build/
+dist/
+/work/
+/docs/test-results/

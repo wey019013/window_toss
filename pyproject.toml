@@ -1,0 +1,9 @@
+[project]
+name = "window-toss"
+version = "1.0.0"
+description = "Traditional Chinese Windows multi-monitor window tossing utility"
+requires-python = ">=3.12"
+dependencies = ["PyQt5>=5.15.9,<6", "pywin32>=306; sys_platform == 'win32'"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]

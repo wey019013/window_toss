@@ -1,0 +1,2 @@
+PyQt5>=5.15.9,<6
+pywin32>=306; sys_platform == "win32"
