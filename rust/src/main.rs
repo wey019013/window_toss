@@ -188,27 +188,29 @@ impl App {
         }
         if !self.hooks_enabled || !self.config.hotkeys {
             self.key_status = "全域快捷鍵已關閉".into();
+            self.sync_controls();
             return;
         }
+        let mut primary_conflicts = Vec::new();
         for (modifiers, prefix) in [(0x4003, "Ctrl + Alt"), (0x4007, "Ctrl + Alt + Shift")] {
             let mut failures = Vec::new();
             for (id, key) in HOTKEY_LAYOUT {
                 unsafe { UnregisterHotKey(self.receiver, id) };
                 if unsafe { RegisterHotKey(self.receiver, id, modifiers, key) } == 0 {
                     let error = unsafe { GetLastError() };
-                    let label = match key {
-                        0x25 => "左".into(), 0x27 => "右".into(),
-                        0x26 => "上".into(), 0x28 => "下".into(),
-                        _ => char::from_u32(key).unwrap().to_string(),
-                    };
+                    let label = key_label(key);
+                    if modifiers == 0x4003 {
+                        primary_conflicts.push(label.clone());
+                    }
                     failures.push(format!("{prefix} + {label}（錯誤 {error}）"));
                 }
             }
             if failures.is_empty() {
-                self.key_status = format!("{prefix} + 1～6／方向鍵／M");
-                if modifiers == 0x4007 {
-                    self.warn("原快捷鍵被占用，已改用 Ctrl + Alt + Shift + 1～6／方向鍵／M。");
-                }
+                self.key_status = if modifiers == 0x4007 {
+                    fallback_key_status(&primary_conflicts)
+                } else {
+                    format!("{prefix} + 1～6／方向鍵／M")
+                };
                 break;
             }
             if modifiers == 0x4007 {
@@ -901,6 +903,27 @@ fn run_session(instance: Handle, temporary: bool, smoke: bool, show_panel: bool,
     result
 }
 
+fn key_label(key: u32) -> String {
+    match key {
+        0x25 => "左".into(),
+        0x27 => "右".into(),
+        0x26 => "上".into(),
+        0x28 => "下".into(),
+        _ => char::from_u32(key).unwrap().to_string(),
+    }
+}
+
+fn fallback_key_status(primary_conflicts: &[String]) -> String {
+    if primary_conflicts.is_empty() {
+        "Ctrl + Alt + Shift + 1～6／方向鍵／M".into()
+    } else {
+        format!(
+            "Ctrl + Alt + Shift + 1～6／方向鍵／M（原 Ctrl + Alt 衝突：{}）",
+            primary_conflicts.join("、")
+        )
+    }
+}
+
 fn main() {
     if let Err(error) = run() {
         if std::env::args().skip(1).any(|flag| flag.starts_with("--")) {
@@ -909,5 +932,29 @@ fn main() {
             unsafe { MessageBoxW(0, wide(&error).as_ptr(), wide("Window Toss Rust").as_ptr(), 0x30) };
         }
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_label_maps_arrows_and_alphanumeric_keys() {
+        assert_eq!(key_label(0x25), "左");
+        assert_eq!(key_label(0x27), "右");
+        assert_eq!(key_label(0x26), "上");
+        assert_eq!(key_label(0x28), "下");
+        assert_eq!(key_label(0x31), "1");
+        assert_eq!(key_label(0x4d), "M");
+    }
+
+    #[test]
+    fn fallback_key_status_formats_conflicts() {
+        assert_eq!(fallback_key_status(&[]), "Ctrl + Alt + Shift + 1～6／方向鍵／M");
+        assert_eq!(
+            fallback_key_status(&["左".into(), "右".into()]),
+            "Ctrl + Alt + Shift + 1～6／方向鍵／M（原 Ctrl + Alt 衝突：左、右）"
+        );
     }
 }

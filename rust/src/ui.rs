@@ -157,7 +157,7 @@ pub fn build_panel(instance: Handle) -> Hwnd {
 }
 
 pub fn build_settings(instance: Handle) -> Hwnd {
-    let hwnd = build_frame(instance, SETTINGS, "Window Toss · 設定", SETTINGS_EX, (540, 468));
+    let hwnd = build_frame(instance, SETTINGS, "Window Toss · 設定", SETTINGS_EX, (540, 488));
     if hwnd == 0 {
         return 0;
     }
