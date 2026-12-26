@@ -93,6 +93,27 @@ pub struct MouseInput {
 }
 
 #[repr(C)]
+pub struct DrawItemStruct {
+    pub ctl_type: u32,
+    pub ctl_id: u32,
+    pub item_id: u32,
+    pub item_action: u32,
+    pub item_state: u32,
+    pub hwnd_item: Hwnd,
+    pub dc: Handle,
+    pub rect: Rect,
+    pub item_data: usize,
+}
+
+#[repr(C)]
+pub struct TrackMouseEventInfo {
+    pub size: u32,
+    pub flags: u32,
+    pub hwnd_track: Hwnd,
+    pub hover_time: u32,
+}
+
+#[repr(C)]
 pub struct TrayIcon {
     pub size: u32,
     pub hwnd: Hwnd,
@@ -143,6 +164,8 @@ pub fn pack(point: Point) -> isize {
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_PAINT: u32 = 0x000f;
 pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_ERASEBKGND: u32 = 0x0014;
+pub const WM_DRAWITEM: u32 = 0x002b;
 pub const WM_DISPLAYCHANGE: u32 = 0x007e;
 pub const WM_NCHITTEST: u32 = 0x0084;
 pub const WM_COMMAND: u32 = 0x0111;
@@ -152,9 +175,14 @@ pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const WM_MOUSELEAVE: u32 = 0x02a3;
 pub const WM_HOTKEY: u32 = 0x0312;
 pub const WM_DPICHANGED: u32 = 0x02e0;
 pub const WM_APP: u32 = 0x8000;
+pub const BS_OWNERDRAW: u32 = 0x0000000b;
+pub const ODS_SELECTED: u32 = 0x0001;
+pub const ODS_FOCUS: u32 = 0x0010;
+pub const SRCCOPY: u32 = 0x00cc0020;
 pub const WS_CHILD: u32 = 0x40000000;
 pub const WS_VISIBLE: u32 = 0x10000000;
 pub const WS_TABSTOP: u32 = 0x00010000;
@@ -187,7 +215,6 @@ extern "system" {
     pub fn DispatchMessageW(msg: *const Msg) -> isize;
     pub fn PostQuitMessage(code: i32);
     pub fn PostMessageW(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> i32;
-    pub fn SendMessageW(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> isize;
     pub fn SendMessageTimeoutW(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize,
         flags: u32, timeout: u32, result: *mut usize) -> isize;
     pub fn RegisterWindowMessageW(name: *const u16) -> u32;
@@ -245,22 +272,52 @@ extern "system" {
     pub fn MoveWindow(hwnd: Hwnd, x: i32, y: i32, width: i32, height: i32, redraw: i32) -> i32;
     pub fn SetTimer(hwnd: Hwnd, id: usize, millis: u32, callback: usize) -> usize;
     pub fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
+    pub fn TrackMouseEvent(info: *mut TrackMouseEventInfo) -> i32;
     pub fn MessageBoxW(hwnd: Hwnd, message: *const u16, title: *const u16, flags: u32) -> i32;
 }
 
 #[link(name = "gdi32")]
 extern "system" {
     pub fn CreateSolidBrush(color: u32) -> Handle;
+    pub fn CreatePen(style: i32, width: i32, color: u32) -> Handle;
+    pub fn CreateFontW(
+        height: i32, width: i32, escapement: i32, orientation: i32, weight: i32,
+        italic: u32, underline: u32, strikeout: u32, charset: u32, out_precision: u32,
+        clip_precision: u32, quality: u32, pitch_and_family: u32, face: *const u16,
+    ) -> Handle;
+    pub fn CreateCompatibleDC(dc: Handle) -> Handle;
+    pub fn CreateCompatibleBitmap(dc: Handle, width: i32, height: i32) -> Handle;
+    pub fn BitBlt(dst: Handle, x: i32, y: i32, width: i32, height: i32, src: Handle, sx: i32, sy: i32, rop: u32) -> i32;
+    pub fn DeleteDC(dc: Handle) -> i32;
+    pub fn RoundRect(dc: Handle, left: i32, top: i32, right: i32, bottom: i32, width: i32, height: i32) -> i32;
+    pub fn Ellipse(dc: Handle, left: i32, top: i32, right: i32, bottom: i32) -> i32;
+    pub fn SetPixelV(dc: Handle, x: i32, y: i32, color: u32) -> i32;
     pub fn DeleteObject(object: Handle) -> i32;
-    pub fn GetStockObject(index: i32) -> Handle;
     pub fn SelectObject(dc: Handle, object: Handle) -> Handle;
     pub fn SetTextColor(dc: Handle, color: u32) -> u32;
     pub fn SetBkMode(dc: Handle, mode: i32) -> i32;
 }
 
+pub fn dwm_set_window_attribute(hwnd: Hwnd, attribute: u32, value: u32) {
+    type DwmFn = unsafe extern "system" fn(Hwnd, u32, *const c_void, u32) -> i32;
+    unsafe {
+        let module = LoadLibraryW(wide("dwmapi.dll").as_ptr());
+        if module == 0 {
+            return;
+        }
+        let proc = GetProcAddress(module, b"DwmSetWindowAttribute\0".as_ptr());
+        if !proc.is_null() {
+            let func: DwmFn = std::mem::transmute(proc);
+            let _ = func(hwnd, attribute, &value as *const u32 as *const c_void, 4);
+        }
+    }
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> Handle;
+    pub fn LoadLibraryW(name: *const u16) -> Handle;
+    pub fn GetProcAddress(module: Handle, name: *const u8) -> *const c_void;
     pub fn CreateMutexW(attributes: *const c_void, initial: i32, name: *const u16) -> Handle;
     pub fn GetLastError() -> u32;
     pub fn CloseHandle(handle: Handle) -> i32;

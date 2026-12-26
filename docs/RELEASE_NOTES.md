@@ -1,5 +1,12 @@
 # 發行說明
 
+## 2026.12.26-v1.2 純 Rust 原生版與介面升級
+
+- 移除舊版 Python 原始碼與測試腳本，全面轉為原生 Rust／Win32 版本並更新 [README.md](../README.md)。
+- 升級控制面板、設定頁與拖曳浮窗為深色現代化儀表介面。
+- 預設拋接模式改為最大化，並支援舊版 `settings.ini` 設定遷移與自動備援快捷鍵（`Ctrl + Alt + Shift`）。
+- 新增 [CONTRIBUTING.md](../CONTRIBUTING.md) 記錄提交訊息規範。
+
 ## 2026.11.26-v1.1 原生 Rust 試用版
 
 - 新增獨立的 Rust／Win32 版，可建置成附專屬圖示的單一 Windows x64 EXE。操作及轉交方式見 [Rust 使用說明](../rust/README.md)。

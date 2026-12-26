@@ -6,7 +6,7 @@ pub struct Display {
     pub handle: Handle,
     pub geometry: Monitor,
     pub work: Rect,
-    primary: bool,
+    pub primary: bool,
 }
 
 pub fn displays() -> Vec<Display> {

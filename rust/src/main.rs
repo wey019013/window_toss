@@ -11,7 +11,7 @@ use config::Config;
 use std::{
     cell::RefCell, mem, ptr,
     sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use win::*;
 use window::{Display, Window};
@@ -87,6 +87,17 @@ impl Drag {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PendingRelease {
+    window: Window,
+    target: Handle,
+    source: Handle,
+    maximized: bool,
+    deadline: Instant,
+}
+
+const RELEASE_TIMEOUT: Duration = Duration::from_millis(800);
+
 struct App {
     instance: Handle,
     receiver: Hwnd,
@@ -99,14 +110,16 @@ struct App {
     selecting: bool,
     screens: Vec<Display>,
     drag: Option<Drag>,
-    release: Option<(Window, Handle, Handle, bool)>,
+    release: Option<PendingRelease>,
     overlay_cards: Vec<(Handle, Rect)>,
     overlay_hover: Option<Handle>,
     overlay_source: Handle,
+    panel_hover: Option<Handle>,
     status: String,
     input: [Handle; 3],
     tray_icon: Handle,
     hooks_enabled: bool,
+    key_status: String,
 }
 
 impl App {
@@ -116,8 +129,8 @@ impl App {
             shell_message: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
             config: Config::load(temporary), selected: None, selecting: false,
             screens: window::displays(), drag: None, release: None, overlay_cards: Vec::new(),
-            overlay_hover: None, overlay_source: 0, status: String::new(), input: [0; 3],
-            tray_icon: 0, hooks_enabled,
+            overlay_hover: None, overlay_source: 0, panel_hover: None, status: String::new(), input: [0; 3],
+            tray_icon: 0, hooks_enabled, key_status: String::new(),
         }
     }
 
@@ -142,6 +155,9 @@ impl App {
             }
         }
         self.register_keys();
+        if let Err(error) = self.config.save() {
+            self.warn(&format!("無法儲存設定：{error}"));
+        }
         Ok(())
     }
 
@@ -166,18 +182,42 @@ impl App {
     }
 
     fn register_keys(&mut self) {
-        let mut failures = 0;
-        unsafe {
+        self.key_status.clear();
+        for (id, _) in HOTKEY_LAYOUT {
+            unsafe { UnregisterHotKey(self.receiver, id) };
+        }
+        if !self.hooks_enabled || !self.config.hotkeys {
+            self.key_status = "全域快捷鍵已關閉".into();
+            return;
+        }
+        for (modifiers, prefix) in [(0x4003, "Ctrl + Alt"), (0x4007, "Ctrl + Alt + Shift")] {
+            let mut failures = Vec::new();
             for (id, key) in HOTKEY_LAYOUT {
-                UnregisterHotKey(self.receiver, id);
-                if self.hooks_enabled && self.config.hotkeys && RegisterHotKey(self.receiver, id, 0x4003, key) == 0 {
-                    failures += 1;
+                unsafe { UnregisterHotKey(self.receiver, id) };
+                if unsafe { RegisterHotKey(self.receiver, id, modifiers, key) } == 0 {
+                    let error = unsafe { GetLastError() };
+                    let label = match key {
+                        0x25 => "左".into(), 0x27 => "右".into(),
+                        0x26 => "上".into(), 0x28 => "下".into(),
+                        _ => char::from_u32(key).unwrap().to_string(),
+                    };
+                    failures.push(format!("{prefix} + {label}（錯誤 {error}）"));
                 }
             }
+            if failures.is_empty() {
+                self.key_status = format!("{prefix} + 1～6／方向鍵／M");
+                if modifiers == 0x4007 {
+                    self.warn("原快捷鍵被占用，已改用 Ctrl + Alt + Shift + 1～6／方向鍵／M。");
+                }
+                break;
+            }
+            if modifiers == 0x4007 {
+                self.key_status = format!("無法註冊：{}", failures.join("、"));
+                self.warn("部分快捷鍵無法註冊，請在設定查看詳細資訊；可從系統匣開啟面板選屏或使用拖曳浮窗。");
+                self.show_panel(false);
+            }
         }
-        if failures != 0 {
-            self.warn(&format!("{failures} 組 Ctrl + Alt 快捷鍵無法註冊，請確認是否已被其他程式使用。"));
-        }
+        self.sync_controls();
     }
 
     fn tray_data(&self) -> TrayIcon {
@@ -275,11 +315,13 @@ impl App {
             if self.panel != 0 {
                 let mode = ui::control(self.panel, MODE);
                 SetWindowTextW(mode, wide(format!("放置：{}", self.selected_mode())).as_ptr());
+                self.redraw(mode);
             }
             if self.settings != 0 {
-                for (id, checked) in self.flags() {
-                    SendMessageW(ui::control(self.settings, id), 0x00f1, usize::from(checked), 0);
+                for (id, _) in self.flags() {
+                    self.redraw(ui::control(self.settings, id));
                 }
+                self.redraw(self.settings);
             }
         }
     }
@@ -412,7 +454,7 @@ impl App {
 
     fn mouse_down(&mut self, hwnd: Hwnd, point: Point, modifiers: bool) {
         // A queued drop must never reposition a window the user has grabbed again.
-        if self.release.is_some_and(|(window, _, _, _)| window.hwnd == hwnd) {
+        if self.release.is_some_and(|pending| pending.window.hwnd == hwnd) {
             self.release = None;
             unsafe { KillTimer(self.receiver, RELEASE_TIMER) };
         }
@@ -501,7 +543,7 @@ impl App {
         self.hide_overlay();
         let Some(mut drag) = self.drag.take().filter(|drag| drag.moving) else { return };
         let target = target.or_else(|| {
-            if !drag.gesture || !modifiers {
+            if !drag.gesture || !modifiers || self.input[1] == 0 || self.input[2] == 0 {
                 return None;
             }
             drag.sample(point);
@@ -509,26 +551,37 @@ impl App {
             window::neighbor(&window::displays(), drag.source, direction)
         });
         if let Some(target) = target {
-            self.release = Some((drag.window, target, drag.source, drag.maximized));
+            self.release = Some(PendingRelease {
+                window: drag.window,
+                target,
+                source: drag.source,
+                maximized: drag.maximized,
+                deadline: Instant::now() + RELEASE_TIMEOUT,
+            });
             self.finish_release();
         }
     }
 
     fn finish_release(&mut self) {
         unsafe { KillTimer(self.receiver, RELEASE_TIMER) };
-        let Some((window, target, source, maximized)) = self.release else { return };
-        if BUTTON_HELD.load(Relaxed) && PRESSED_WINDOW.load(Relaxed) == window.hwnd {
+        let Some(pending) = self.release else { return };
+        if BUTTON_HELD.load(Relaxed) && PRESSED_WINDOW.load(Relaxed) == pending.window.hwnd {
             self.release = None;
             return;
         }
-        if window.in_move_size() {
-            // Most drops complete on MOVESIZEEND. Keep a short fallback for applications
-            // whose end notification is delayed.
-            unsafe { SetTimer(self.receiver, RELEASE_TIMER, 15, 0) };
+        if pending.window.in_move_size() {
+            if Instant::now() < pending.deadline {
+                // Most drops complete on MOVESIZEEND. Keep a short bounded fallback for
+                // applications whose end notification is delayed.
+                unsafe { SetTimer(self.receiver, RELEASE_TIMER, 15, 0) };
+                return;
+            }
+            self.release = None;
+            self.warn("目標視窗拖曳未結束，已取消本次拋接");
             return;
         }
         self.release = None;
-        self.move_window(window, target, Some((source, maximized)));
+        self.move_window(pending.window, pending.target, Some((pending.source, pending.maximized)));
     }
 
     fn show_overlay(&mut self) {
@@ -615,6 +668,9 @@ unsafe extern "system" fn mouse_hook(code: i32, message: usize, data: isize) -> 
                     PostMessageW(receiver, message, hwnd as usize, point);
                 }
                 WM_MOUSEMOVE if BUTTON_HELD.load(Relaxed) => {
+                    if !modifiers() {
+                        MODIFIER_LOST.store(true, Relaxed);
+                    }
                     LATEST_POINT.store(point, Relaxed);
                     if !MOTION_QUEUED.swap(true, Relaxed) && PostMessageW(receiver, MOTION, 0, 0) == 0 {
                         MOTION_QUEUED.store(false, Relaxed);
@@ -655,12 +711,18 @@ unsafe extern "system" fn win_event(_: Handle, event: u32, hwnd: Hwnd, object: i
 }
 
 unsafe extern "system" fn dispatch(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> isize {
-    let handled = STATE.with(|state| {
-        let Ok(mut state) = state.try_borrow_mut() else { return false };
-        let Some(app) = state.as_mut() else { return false };
+    let result = STATE.with(|state| {
+        let Ok(mut state) = state.try_borrow_mut() else { return None };
+        let Some(app) = state.as_mut() else { return None };
         let is_panel = hwnd == app.panel && app.panel != 0;
         let is_settings = hwnd == app.settings && app.settings != 0;
+        let is_overlay = hwnd == app.overlay && app.overlay != 0;
         match message {
+            WM_ERASEBKGND if is_panel || is_settings || is_overlay => return Some(1),
+            WM_DRAWITEM if (is_panel || is_settings) && lparam != 0 => {
+                ui::draw_item(app, &*(lparam as *const DrawItemStruct), is_settings);
+                return Some(1);
+            }
             WM_CLOSE if is_panel || is_settings => { ShowWindow(hwnd, SW_HIDE); }
             WM_CLOSE if hwnd == app.receiver => PostQuitMessage(0),
             WM_COMMAND => app.command(wparam & 0xffff),
@@ -668,6 +730,7 @@ unsafe extern "system" fn dispatch(hwnd: Hwnd, message: u32, wparam: usize, lpar
             WM_DISPLAYCHANGE => {
                 app.cancel();
                 app.screens = window::displays();
+                app.panel_hover = None;
                 app.redraw(app.panel);
             }
             WM_DPICHANGED if is_panel || is_settings => {
@@ -675,13 +738,36 @@ unsafe extern "system" fn dispatch(hwnd: Hwnd, message: u32, wparam: usize, lpar
                 SetWindowPos(hwnd, 0, bounds.left, bounds.top, bounds.right - bounds.left,
                     bounds.bottom - bounds.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 ui::layout_controls(hwnd, is_settings);
+                app.redraw(hwnd);
             }
             WM_SIZE if is_panel || is_settings => {
                 ui::layout_controls(hwnd, is_settings);
                 app.redraw(hwnd);
             }
             WM_PAINT if is_panel => ui::paint_panel(app),
-            WM_PAINT if hwnd == app.overlay => ui::paint_overlay(app),
+            WM_PAINT if is_settings => ui::paint_settings(app),
+            WM_PAINT if is_overlay => ui::paint_overlay(app),
+            WM_MOUSEMOVE if is_panel => {
+                let mut tme = TrackMouseEventInfo {
+                    size: mem::size_of::<TrackMouseEventInfo>() as u32,
+                    flags: 2,
+                    hwnd_track: hwnd,
+                    hover_time: 0,
+                };
+                TrackMouseEvent(&mut tme);
+                let hover = ui::panel_cards(app.panel, &app.screens).into_iter()
+                    .find(|(_, bounds)| ui::contains(*bounds, point(lparam)))
+                    .map(|(handle, _)| handle);
+                if app.panel_hover != hover {
+                    app.panel_hover = hover;
+                    app.redraw(app.panel);
+                }
+            }
+            WM_MOUSELEAVE if is_panel => {
+                if app.panel_hover.take().is_some() {
+                    app.redraw(app.panel);
+                }
+            }
             WM_LBUTTONUP if is_panel => {
                 let clicked = ui::panel_cards(app.panel, &app.screens).into_iter()
                     .find(|(_, bounds)| ui::contains(*bounds, point(lparam)));
@@ -699,8 +785,12 @@ unsafe extern "system" fn dispatch(hwnd: Hwnd, message: u32, wparam: usize, lpar
             UP => app.mouse_up(read_point(lparam), wparam != 0),
             MOVE_START => app.move_start(lparam),
             MOVE_END => {
-                if app.release.is_some_and(|(window, _, _, _)| window.hwnd == lparam) {
+                if app.release.is_some_and(|pending| pending.window.hwnd == lparam) {
                     app.finish_release();
+                } else if BUTTON_HELD.load(Relaxed)
+                    && app.drag.as_ref().is_some_and(|drag| drag.window.hwnd == lparam)
+                {
+                    app.cancel();
                 }
             }
             CANCEL => app.cancel(),
@@ -720,11 +810,11 @@ unsafe extern "system" fn dispatch(hwnd: Hwnd, message: u32, wparam: usize, lpar
                 }
             }
             _ if app.shell_message != 0 && message == app.shell_message => { app.tray(true); }
-            _ => return false,
+            _ => return None,
         }
-        true
+        Some(0)
     });
-    if handled { 0 } else { DefWindowProcW(hwnd, message, wparam, lparam) }
+    result.unwrap_or_else(|| DefWindowProcW(hwnd, message, wparam, lparam))
 }
 
 fn run() -> Result<(), String> {

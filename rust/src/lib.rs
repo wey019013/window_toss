@@ -179,3 +179,74 @@ pub fn gesture_direction(
     let deviation = dx.abs().min(dy.abs()).atan2(dx.abs().max(dy.abs()));
     (deviation.to_degrees() <= settings.angle).then_some(direction)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
+        Rect { left, top, right, bottom }
+    }
+
+    #[test]
+    fn destination_preserves_relative_position_and_clamps() {
+        let source = rect(0, 0, 1920, 1040);
+        let target = rect(-1280, 0, 0, 720);
+        let win = rect(400, 200, 1200, 800);
+        let moved = destination(win, source, target, Placement::Preserve).unwrap();
+        assert!(moved.left >= target.left && moved.right <= target.right);
+        assert!(moved.top >= target.top && moved.bottom <= target.bottom);
+        assert_eq!(moved.right - moved.left, 800);
+        assert_eq!(moved.bottom - moved.top, 600);
+    }
+
+    #[test]
+    fn destination_centers_and_shrinks_oversized_window() {
+        let source = rect(0, 0, 2560, 1440);
+        let target = rect(2560, 0, 3840, 720);
+        let huge = rect(100, 100, 2100, 1200);
+        let moved = destination(huge, source, target, Placement::Center).unwrap();
+        assert_eq!(moved, target);
+    }
+
+    #[test]
+    fn destination_rejects_empty_rect() {
+        let valid = rect(0, 0, 1920, 1080);
+        assert!(destination(rect(10, 10, 10, 100), valid, valid, Placement::Preserve).is_none());
+        assert!(destination(rect(0, 0, 100, 100), rect(0, 0, 0, 1080), valid, Placement::Preserve).is_none());
+    }
+
+    #[test]
+    fn directional_monitor_prefers_smaller_angle_before_distance() {
+        let monitors = vec![
+            Monitor { id: "A".into(), rect: rect(0, 0, 1000, 1000) },
+            Monitor { id: "B".into(), rect: rect(1200, 500, 2200, 1500) },
+            Monitor { id: "C".into(), rect: rect(2000, 0, 3000, 1000) },
+        ];
+        let picked = directional_monitor(&monitors, "A", Direction::Right, 65.0).unwrap();
+        assert_eq!(picked.id, "C");
+        assert!(directional_monitor(&monitors, "A", Direction::Left, 65.0).is_none());
+    }
+
+    #[test]
+    fn gesture_direction_accepts_fast_flick_and_rejects_slow_or_diagonal() {
+        let settings = GestureSettings::default();
+        let fast_right = [
+            Sample { seconds: 0.0, x: 100, y: 100 },
+            Sample { seconds: 0.1, x: 260, y: 110 },
+        ];
+        assert_eq!(gesture_direction(&fast_right, (100, 100), &settings), Some(Direction::Right));
+
+        let slow = [
+            Sample { seconds: 0.0, x: 100, y: 100 },
+            Sample { seconds: 0.5, x: 260, y: 100 },
+        ];
+        assert_eq!(gesture_direction(&slow, (100, 100), &settings), None);
+
+        let diagonal = [
+            Sample { seconds: 0.0, x: 100, y: 100 },
+            Sample { seconds: 0.1, x: 240, y: 240 },
+        ];
+        assert_eq!(gesture_direction(&diagonal, (100, 100), &settings), None);
+    }
+}
